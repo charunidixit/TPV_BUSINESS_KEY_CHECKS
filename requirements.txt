@@ -1,0 +1,7 @@
+pip install streamlit pandas openpyxl
+
+streamlit
+pandas
+openpyxl
+
+streamlit run check_duplicates.py
