@@ -6,7 +6,7 @@ from typing import List, Dict, Any
 
 
 # ---------------------------------------------------------
-# 1. File & Metadata Loaders (Adapted for Streamlit Uploads)
+# 1. File & Metadata Loaders (Adapted for Your Metadata Format)
 # ---------------------------------------------------------
 def load_uploaded_file(uploaded_file) -> pd.DataFrame:
     """Loads an uploaded CSV, Excel, or Parquet file into a Pandas DataFrame."""
@@ -23,10 +23,8 @@ def load_uploaded_file(uploaded_file) -> pd.DataFrame:
 
 def load_uploaded_metadata_keys(uploaded_metadata) -> List[str]:
     """
-    Extracts business key variable names from an uploaded metadata file.
-    Supports:
-      - JSON: {"business_keys": ["col1", "col2"]}
-      - CSV/Excel: Tabular metadata with 'column_name' and 'is_business_key' columns
+    Extracts business key variable names from your metadata file.
+    Matches 'Name' where 'Business Keys' is TRUE (also supports fallback column names & JSON).
     """
     ext = os.path.splitext(uploaded_metadata.name)[1].lower()
     if ext == ".json":
@@ -37,13 +35,31 @@ def load_uploaded_metadata_keys(uploaded_metadata) -> List[str]:
 
     elif ext in [".csv", ".xls", ".xlsx"]:
         df_meta = load_uploaded_file(uploaded_metadata)
-        df_meta.columns = [c.strip().lower() for c in df_meta.columns]
-        if "column_name" in df_meta.columns and "is_business_key" in df_meta.columns:
-            mask = df_meta["is_business_key"].astype(str).str.strip().str.lower().isin(
-                ["true", "1", "yes", "y"]
+        # Normalize column headers for case-insensitive matching
+        col_map = {c.strip().lower(): c for c in df_meta.columns}
+
+        # Identify variable name column ('name' or 'column_name')
+        name_col = col_map.get("name") or col_map.get("column_name")
+        # Identify business key flag column ('business keys', 'business_keys', or 'is_business_key')
+        key_col = (
+            col_map.get("business keys")
+            or col_map.get("business_keys")
+            or col_map.get("is_business_key")
+        )
+
+        if name_col and key_col:
+            mask = (
+                df_meta[key_col]
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .isin(["TRUE", "1", "YES", "Y"])
             )
-            return df_meta.loc[mask, "column_name"].astype(str).str.strip().tolist()
-        raise KeyError("Tabular metadata must contain 'column_name' and 'is_business_key' columns.")
+            return df_meta.loc[mask, name_col].astype(str).str.strip().tolist()
+
+        raise KeyError(
+            f"Metadata file must contain 'Name' and 'Business Keys' columns. Found: {list(df_meta.columns)}"
+        )
     else:
         raise ValueError(f"Unsupported metadata format: {ext}")
 
@@ -61,7 +77,7 @@ def check_duplicate_records(
     Checks for duplicate records and null values based on business key variables.
     """
     if not business_keys:
-        raise ValueError("No business keys were provided in the metadata file.")
+        raise ValueError("No business keys with TRUE value were found in the metadata file.")
 
     missing_cols = [col for col in business_keys if col not in df.columns]
     if missing_cols:
@@ -110,7 +126,7 @@ def main():
     st.set_page_config(page_title="Business Key Duplicate Checker", layout="wide")
     st.title("Business Key Duplicate Record Checker")
     st.markdown(
-        "Upload your **Actual Data File** and **Metadata File** containing the configured business keys "
+        "Upload your **Actual Data File** and **Metadata File** (`Name` & `Business Keys` columns) "
         "to detect duplicate records and null key violations."
     )
 
@@ -119,11 +135,10 @@ def main():
     trim_whitespace = st.sidebar.checkbox("Trim leading/trailing whitespace", value=True)
     case_insensitive = st.sidebar.checkbox("Case-insensitive string matching", value=False)
 
-    with st.sidebar.expander("Expected Metadata Formats"):
-        st.markdown("**JSON Format:**")
-        st.code('{\n  "business_keys": ["Order_ID", "Product_SKU"]\n}', language="json")
-        st.markdown("**CSV / Excel Format:**")
-        st.markdown("Must include columns `column_name` and `is_business_key` (`True`/`Yes`/`1`).")
+    with st.sidebar.expander("Expected Metadata Format"):
+        st.markdown("Your CSV or Excel metadata file should contain:")
+        st.markdown("- **`Name`**: Variable/column name (e.g., `STUDY`, `SUBJECT`, `VISIT`)")
+        st.markdown("- **`Business Keys`**: `TRUE` for key variables, `FALSE` otherwise")
 
     # File Uploaders
     col1, col2 = st.columns(2)
@@ -136,8 +151,8 @@ def main():
     with col2:
         metadata_file = st.file_uploader(
             "2. Upload Metadata File (with Business Keys)",
-            type=["json", "csv", "xls", "xlsx"],
-            help="Supported formats: JSON, CSV, Excel (.xls, .xlsx)",
+            type=["csv", "xls", "xlsx", "json"],
+            help="Supported formats: CSV, Excel (.xls, .xlsx), JSON",
         )
 
     # Process when both files are uploaded
@@ -146,8 +161,8 @@ def main():
             df = load_uploaded_file(data_file)
             business_keys = load_uploaded_metadata_keys(metadata_file)
 
-            st.subheader("Detected Business Keys")
-            st.info(f"**Configured Keys:** `{', '.join(business_keys)}`")
+            st.subheader("Detected Business Keys (Business Keys = TRUE)")
+            st.info(f"**Configured Keys ({len(business_keys)}):** `{', '.join(business_keys)}`")
 
             # Optional: Allow user to override or confirm keys via multiselect
             selected_keys = st.multiselect(
