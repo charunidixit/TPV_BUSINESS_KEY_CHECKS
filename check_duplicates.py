@@ -1,45 +1,42 @@
 import os
 import json
 import pandas as pd
+import streamlit as st
 from typing import List, Dict, Any
 
 
 # ---------------------------------------------------------
-# 1. File & Metadata Loaders
+# 1. File & Metadata Loaders (Adapted for Streamlit Uploads)
 # ---------------------------------------------------------
-def load_file(file_path: str) -> pd.DataFrame:
-    """Loads CSV, Excel, or Parquet into a Pandas DataFrame."""
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"File not found: {file_path}")
-
-    ext = os.path.splitext(file_path)[1].lower()
+def load_uploaded_file(uploaded_file) -> pd.DataFrame:
+    """Loads an uploaded CSV, Excel, or Parquet file into a Pandas DataFrame."""
+    ext = os.path.splitext(uploaded_file.name)[1].lower()
     if ext == ".csv":
-        return pd.read_csv(file_path)
+        return pd.read_csv(uploaded_file)
     elif ext in [".xls", ".xlsx"]:
-        return pd.read_excel(file_path)
+        return pd.read_excel(uploaded_file)
     elif ext == ".parquet":
-        return pd.read_parquet(file_path)
+        return pd.read_parquet(uploaded_file)
     else:
         raise ValueError(f"Unsupported file format: {ext}")
 
 
-def load_metadata_keys(metadata_path: str) -> List[str]:
+def load_uploaded_metadata_keys(uploaded_metadata) -> List[str]:
     """
-    Extracts business key variable names from a metadata file.
+    Extracts business key variable names from an uploaded metadata file.
     Supports:
       - JSON: {"business_keys": ["col1", "col2"]}
       - CSV/Excel: Tabular metadata with 'column_name' and 'is_business_key' columns
     """
-    ext = os.path.splitext(metadata_path)[1].lower()
+    ext = os.path.splitext(uploaded_metadata.name)[1].lower()
     if ext == ".json":
-        with open(metadata_path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
+        meta = json.load(uploaded_metadata)
         if "business_keys" in meta and isinstance(meta["business_keys"], list):
-            return meta["business_keys"]
+            return [str(k).strip() for k in meta["business_keys"]]
         raise KeyError("JSON metadata must contain a 'business_keys' list.")
 
     elif ext in [".csv", ".xls", ".xlsx"]:
-        df_meta = load_file(metadata_path)
+        df_meta = load_uploaded_file(uploaded_metadata)
         df_meta.columns = [c.strip().lower() for c in df_meta.columns]
         if "column_name" in df_meta.columns and "is_business_key" in df_meta.columns:
             mask = df_meta["is_business_key"].astype(str).str.strip().str.lower().isin(
@@ -107,70 +104,110 @@ def check_duplicate_records(
 
 
 # ---------------------------------------------------------
-# 3. Main Execution Runner
+# 3. Streamlit User Interface
 # ---------------------------------------------------------
-def run_duplicate_check(
-    data_file_path: str,
-    metadata_file_path: str,
-    export_duplicates_path: str = None,
-    trim_whitespace: bool = True,
-    case_insensitive: bool = False,
-):
-    df = load_file(data_file_path)
-    business_keys = load_metadata_keys(metadata_file_path)
-
-    results = check_duplicate_records(
-        df=df,
-        business_keys=business_keys,
-        trim_whitespace=trim_whitespace,
-        case_insensitive=case_insensitive,
+def main():
+    st.set_page_config(page_title="Business Key Duplicate Checker", layout="wide")
+    st.title("Business Key Duplicate Record Checker")
+    st.markdown(
+        "Upload your **Actual Data File** and **Metadata File** containing the configured business keys "
+        "to detect duplicate records and null key violations."
     )
 
-    print("=== DUPLICATE CHECK SUMMARY ===")
-    print(f"Data File              : {data_file_path}")
-    print(f"Metadata File          : {metadata_file_path}")
-    print(f"Business Keys          : {results['business_keys']}")
-    print(f"Total Records          : {results['total_rows']}")
-    print(f"Nulls in Key Columns   : {results['null_counts']}")
-    print(f"Excess Duplicate Rows  : {results['excess_duplicate_count']}")
-    print(f"Total Rows Involved    : {results['total_involved_rows']}")
+    # Sidebar Options
+    st.sidebar.header("Matching Options")
+    trim_whitespace = st.sidebar.checkbox("Trim leading/trailing whitespace", value=True)
+    case_insensitive = st.sidebar.checkbox("Case-insensitive string matching", value=False)
 
-    if results["excess_duplicate_count"] > 0:
-        print("\n=== DUPLICATE RECORDS FOUND ===")
-        print(results["duplicate_records_df"].to_string(index=False))
+    with st.sidebar.expander("Expected Metadata Formats"):
+        st.markdown("**JSON Format:**")
+        st.code('{\n  "business_keys": ["Order_ID", "Product_SKU"]\n}', language="json")
+        st.markdown("**CSV / Excel Format:**")
+        st.markdown("Must include columns `column_name` and `is_business_key` (`True`/`Yes`/`1`).")
 
-        if export_duplicates_path:
-            results["duplicate_records_df"].to_csv(export_duplicates_path, index=False)
-            print(f"\nExported duplicate records to: {export_duplicates_path}")
-    else:
-        print("\nResult: PASS - Zero duplicate records found.")
+    # File Uploaders
+    col1, col2 = st.columns(2)
+    with col1:
+        data_file = st.file_uploader(
+            "1. Upload Actual Data File",
+            type=["csv", "xls", "xlsx", "parquet"],
+            help="Supported formats: CSV, Excel (.xls, .xlsx), Parquet",
+        )
+    with col2:
+        metadata_file = st.file_uploader(
+            "2. Upload Metadata File (with Business Keys)",
+            type=["json", "csv", "xls", "xlsx"],
+            help="Supported formats: JSON, CSV, Excel (.xls, .xlsx)",
+        )
+
+    # Process when both files are uploaded
+    if data_file is not None and metadata_file is not None:
+        try:
+            df = load_uploaded_file(data_file)
+            business_keys = load_uploaded_metadata_keys(metadata_file)
+
+            st.subheader("Detected Business Keys")
+            st.info(f"**Configured Keys:** `{', '.join(business_keys)}`")
+
+            # Optional: Allow user to override or confirm keys via multiselect
+            selected_keys = st.multiselect(
+                "Confirm or adjust business key columns:",
+                options=list(df.columns),
+                default=[k for k in business_keys if k in df.columns],
+            )
+
+            # Check if any metadata keys were missing from the data file before running
+            missing_in_df = [k for k in business_keys if k not in df.columns]
+            if missing_in_df:
+                st.error(f"Business keys from metadata not found in data file: `{missing_in_df}`")
+                st.stop()
+
+            if st.button("Run Duplicate Check", type="primary"):
+                results = check_duplicate_records(
+                    df=df,
+                    business_keys=selected_keys,
+                    trim_whitespace=trim_whitespace,
+                    case_insensitive=case_insensitive,
+                )
+
+                st.divider()
+                st.subheader("Duplicate Check Summary")
+
+                # Summary Metrics
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Total Records", results["total_rows"])
+                m2.metric("Excess Duplicate Rows", results["excess_duplicate_count"])
+                m3.metric("Total Rows Involved", results["total_involved_rows"])
+                m4.metric("Total Nulls in Keys", sum(results["null_counts"].values()))
+
+                # Null Breakdown if any nulls exist
+                if any(v > 0 for v in results["null_counts"].values()):
+                    st.warning(f"Null values detected in business key columns: {results['null_counts']}")
+
+                # Results Display & Export
+                if results["excess_duplicate_count"] > 0:
+                    st.error(
+                        f"FAIL: Found {results['excess_duplicate_count']} excess duplicate record(s) "
+                        f"across {results['total_involved_rows']} involved row(s)."
+                    )
+                    st.dataframe(results["duplicate_records_df"], use_container_width=True)
+
+                    csv_export = results["duplicate_records_df"].to_csv(index=False).encode("utf-8")
+                    st.download_button(
+                        label="Download Duplicate Records (CSV)",
+                        data=csv_export,
+                        file_name="duplicate_records.csv",
+                        mime="text/csv",
+                    )
+                else:
+                    st.success("PASS: Zero duplicate records found for the configured business keys.")
+
+        except Exception as e:
+            st.error(f"Error processing files: {e}")
+
+    elif data_file or metadata_file:
+        st.info("Please upload both the Actual Data File and the Metadata File to proceed.")
 
 
-# ---------------------------------------------------------
-# Example Usage
-# ---------------------------------------------------------
 if __name__ == "__main__":
-    # 1. Create sample data file
-    sample_data = pd.DataFrame({
-        "Order_ID": ["ORD-101", "ORD-101", "ORD-102", "ORD-103", "ORD-103"],
-        "Product_SKU": ["SKU-A", "SKU-B", "SKU-A", "SKU-C", "SKU-C "],  # Note trailing space on last SKU
-        "Customer_ID": ["CUST-1", "CUST-1", "CUST-2", "CUST-3", "CUST-3"],
-        "Amount": [100.0, 250.0, 75.0, 300.0, 300.0],
-    })
-    sample_data.to_csv("actual_data.csv", index=False)
-
-    # 2. Create sample metadata file (JSON or CSV/Excel supported)
-    sample_metadata = {
-        "business_keys": ["Order_ID", "Product_SKU"]
-    }
-    with open("metadata.json", "w", encoding="utf-8") as f:
-        json.dump(sample_metadata, f, indent=2)
-
-    # 3. Execute duplicate check
-    run_duplicate_check(
-        data_file_path="actual_data.csv",
-        metadata_file_path="metadata.json",
-        export_duplicates_path="duplicate_records.csv",
-        trim_whitespace=True,
-        case_insensitive=False,
-    )
+    main()
